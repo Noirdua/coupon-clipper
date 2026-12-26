@@ -204,7 +204,7 @@ export class AlbertsonsAdapter implements StoreAdapter {
   private readonly loginFn: typeof runPlaywrightManualLogin;
 
   constructor(options?: AlbertsonsAdapterOptions) {
-    this.fetchFn = options?.fetchFn ?? globalThis.fetch.bind(globalThis);
+    this.fetchFn = options?.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
     this.loginFn = options?.loginFn ?? runPlaywrightManualLogin;
   }
 

@@ -132,6 +132,68 @@ program
     }
   });
 
+
+program
+  .command("accounts")
+  .description("List all named accounts, session status, and per-account offer counts")
+  .action((_opts: unknown, cmd: Command) => {
+    const { config, db } = getRuntime(cmd);
+    try {
+      const stats = db.getAccountOfferStats();
+      const statsByName = new Map(stats.map((row) => [row.name.toLowerCase(), row]));
+      const names = new Map<string, { name: string; banner: string; storeId: string; hasSession: boolean }>();
+
+      for (const acc of db.listAccounts()) {
+        names.set(acc.name.toLowerCase(), {
+          name: acc.name,
+          banner: acc.banner,
+          storeId: acc.store_id,
+          hasSession: false,
+        });
+      }
+
+      for (const file of listSessionFiles(config.sessionsDir)) {
+        const s = loadSession(file);
+        if (!s) continue;
+        const key = s.account.toLowerCase();
+        const prev = names.get(key);
+        names.set(key, {
+          name: s.account,
+          banner: s.banner || prev?.banner || "",
+          storeId: s.storeId || prev?.storeId || "",
+          hasSession: true,
+        });
+      }
+
+      if (names.size === 0) {
+        console.log('No named accounts yet. Run "npm run cli -- login --banner safeway --account <name>".');
+        return;
+      }
+
+      console.log("Named accounts:\n");
+      for (const acc of [...names.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+        const row = statsByName.get(acc.name.toLowerCase());
+        console.log(
+          "  - " +
+            acc.name +
+            " [" +
+            acc.banner +
+            "] store=" +
+            (acc.storeId || "-") +
+            " session=" +
+            (acc.hasSession ? "saved" : "none") +
+            " active=" +
+            (row?.active_offers ?? 0) +
+            " clipped=" +
+            (row?.clipped_offers ?? 0) +
+            (row?.last_run_status ? " last_run=" + row.last_run_status : ""),
+        );
+      }
+    } finally {
+      db.close();
+    }
+  });
+
 program
   .command("clip")
   .description("Fetch offers, record price snapshots, and auto-clip unclipped coupons")

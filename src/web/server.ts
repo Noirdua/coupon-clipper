@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { getSessionPath, type AppConfig } from "../config.js";
 import { listSessionFiles, loadSession, saveSession } from "../auth/sessionStore.js";
 import { extractRefreshTokenFromCookies } from "../auth/tokenRefresh.js";
-import { normalizeImportedSession, SessionImportError } from "../auth/sessionImport.js";
+import { normalizeImportedSession, SessionImportError, validateAccountName } from "../auth/sessionImport.js";
 import { clipAccount, type ClipProgressEvent, type ClipAccountResult } from "../clipper/runner.js";
 import type { ClipperDatabase, DealSortBy } from "../db/database.js";
 import { seedDemoDatabase } from "../deals/demoData.js";
@@ -112,6 +112,10 @@ export function createWebServer(options: WebServerOptions): http.Server {
       ...sessionsByName.keys(),
     ]);
 
+    const statsByName = new Map(
+      db.getAccountOfferStats().map((row) => [row.name, row]),
+    );
+
     const now = Date.now();
     return [...allNames].sort().map((name) => {
       const dbAcc = dbAccounts.find((a) => a.name === name);
@@ -132,6 +136,10 @@ export function createWebServer(options: WebServerOptions): http.Server {
         capturedHeaderCount: sess ? Object.keys(sess.capturedHeaders ?? {}).length : 0,
         hasRefreshToken: Boolean(sess?.refreshToken || (sess ? extractRefreshTokenFromCookies(sess.cookies) : undefined)),
         tokenExpiresAt: sess?.tokenExpiresAt ?? null,
+        activeOffers: statsByName.get(name)?.active_offers ?? 0,
+        clippedOffers: statsByName.get(name)?.clipped_offers ?? 0,
+        lastRunStatus: statsByName.get(name)?.last_run_status ?? null,
+        lastRunAt: statsByName.get(name)?.last_run_at ?? null,
       };
     });
   };
@@ -144,7 +152,7 @@ export function createWebServer(options: WebServerOptions): http.Server {
 
       // CORS for local Vite dev server
       res.setHeader("Access-Control-Allow-Origin", "*");
-      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, PATCH, OPTIONS");
       res.setHeader("Access-Control-Allow-Headers", "Content-Type");
       if (method === "OPTIONS") {
         res.writeHead(204);
@@ -177,6 +185,7 @@ export function createWebServer(options: WebServerOptions): http.Server {
         const category = parsedUrl.searchParams.get("category") ?? undefined;
         const search = parsedUrl.searchParams.get("search") ?? undefined;
         const banner = parsedUrl.searchParams.get("banner") ?? undefined;
+        const account = parsedUrl.searchParams.get("account") ?? undefined;
         const onlyActive = parsedUrl.searchParams.get("onlyActive") !== "false";
         const clippedParam = parsedUrl.searchParams.get("clipped");
         const clippedFilter =
@@ -189,6 +198,7 @@ export function createWebServer(options: WebServerOptions): http.Server {
           category,
           search,
           banner,
+          account,
           onlyActive,
           clippedFilter,
           limit,
@@ -298,6 +308,80 @@ export function createWebServer(options: WebServerOptions): http.Server {
         return;
       }
 
+
+
+      const accountMatch = pathname.match(/^\/api\/accounts\/([^/]+)(?:\/(rename))?$/);
+      if (accountMatch && (method === "DELETE" || method === "POST")) {
+        let accountName: string;
+        try {
+          accountName = validateAccountName(decodeURIComponent(accountMatch[1]));
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+
+        const dbAccount = db.findAccountByNameInsensitive(accountName);
+        const sessionPath = getSessionPath(config, accountName);
+        const sessionExists = fs.existsSync(sessionPath);
+
+        if (method === "DELETE" && !accountMatch[2]) {
+          if (!dbAccount && !sessionExists) {
+            sendJson(res, 404, { error: 'Account "' + accountName + '" was not found.' });
+            return;
+          }
+          if (sessionExists) fs.unlinkSync(sessionPath);
+          if (dbAccount) db.deleteAccount(dbAccount.name);
+          sendJson(res, 200, { ok: true, deleted: dbAccount?.name ?? accountName });
+          return;
+        }
+
+        if (method === "POST" && accountMatch[2] === "rename") {
+          if (!dbAccount && !sessionExists) {
+            sendJson(res, 404, { error: 'Account "' + accountName + '" was not found.' });
+            return;
+          }
+          let body: unknown;
+          try {
+            body = await readJsonBody(req);
+          } catch {
+            sendJson(res, 400, { error: "Invalid JSON body." });
+            return;
+          }
+          const newNameRaw =
+            body && typeof body === "object" && !Array.isArray(body)
+              ? (body as Record<string, unknown>)["newName"]
+              : undefined;
+          let newName: string;
+          try {
+            newName = validateAccountName(newNameRaw);
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+
+          const targetDb = db.findAccountByNameInsensitive(newName);
+          const targetPath = getSessionPath(config, newName);
+          const sameAccount =
+            (dbAccount && targetDb && dbAccount.id === targetDb.id) ||
+            getSessionPath(config, accountName) === targetPath;
+          if (!sameAccount && (targetDb || fs.existsSync(targetPath))) {
+            sendJson(res, 409, { error: 'Account "' + newName + '" already exists.' });
+            return;
+          }
+
+          if (sessionExists) {
+            const session = loadSession(sessionPath);
+            if (session) {
+              session.account = newName;
+              saveSession(targetPath, session);
+              if (targetPath !== sessionPath && fs.existsSync(sessionPath)) fs.unlinkSync(sessionPath);
+            }
+          }
+          if (dbAccount) db.renameAccount(dbAccount.name, newName);
+          sendJson(res, 200, { ok: true, account: newName, previousName: dbAccount?.name ?? accountName });
+          return;
+        }
+      }
 
       if (pathname === "/api/sessions/import" && method === "POST") {
         let body: unknown;

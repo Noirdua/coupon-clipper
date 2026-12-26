@@ -130,3 +130,16 @@ it falls back to the site's cookie-based session refresh.
 Existing session files from before this change do not contain a refresh token. Run
 `npm run cli -- login --banner safeway` once on Windows, then upload the new
 `data/sessions/default.json` to the Pi.
+
+
+## Multi-account
+
+Each saved login is a named account stored as `data/sessions/<account>.json`.
+
+- Sign in as a named account: `npm run cli -- login --banner safeway --account mom`
+- List named accounts: `npm run cli -- accounts` ( `npm run cli -- status` also lists saved sessions)
+- Clip every saved account: `npm run cli -- clip`
+- Clip one account: `npm run cli -- clip --account mom`
+- The daemon clips every saved account unless `--account <name>` is set.
+
+In the dashboard, **Upload Session** opens a panel where you can type a new account name or choose an existing account to refresh. If the name is left blank, the uploaded file's `account` field is used, or `default`. Each account row can clip, update, rename, or delete that account. Deleting an account removes its session file, offers, and clip runs, and keeps shared price history. **Biggest Deals** can be filtered by account.

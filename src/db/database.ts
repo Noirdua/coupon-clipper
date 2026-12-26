@@ -41,6 +41,7 @@ export interface OfferRecord {
 }
 
 export interface RankedDeal extends OfferRecord {
+  account_name?: string;
   clippedBool: boolean;
   min_historical_price: number | null;
   avg_historical_price: number | null;
@@ -112,6 +113,7 @@ export interface BiggestDealsQuery {
   category?: string;
   search?: string;
   banner?: string;
+  account?: string;
   onlyActive?: boolean;
   clippedFilter?: "all" | "clipped" | "unclipped";
   limit?: number;
@@ -268,6 +270,61 @@ export class ClipperDatabase {
       )
       .run(input.name, input.adapter, input.banner, input.storeId, now, input.lastLoginAt ?? now);
     return this.getAccountByName(input.name)!;
+  }
+
+
+  getAccountOfferStats(): Array<{
+    account_id: number;
+    name: string;
+    active_offers: number;
+    clipped_offers: number;
+    last_run_status: string | null;
+    last_run_at: string | null;
+  }> {
+    const now = new Date().toISOString();
+    return this.db
+      .prepare(
+        `SELECT
+           a.id AS account_id,
+           a.name AS name,
+           COALESCE(SUM(CASE WHEN o.offer_id IS NOT NULL AND (o.end_date IS NULL OR o.end_date >= ?) THEN 1 ELSE 0 END), 0) AS active_offers,
+           COALESCE(SUM(CASE WHEN o.clipped = 1 THEN 1 ELSE 0 END), 0) AS clipped_offers,
+           (SELECT r.status FROM clip_runs r WHERE r.account_id = a.id ORDER BY r.started_at DESC, r.id DESC LIMIT 1) AS last_run_status,
+           (SELECT r.started_at FROM clip_runs r WHERE r.account_id = a.id ORDER BY r.started_at DESC, r.id DESC LIMIT 1) AS last_run_at
+         FROM accounts a
+         LEFT JOIN offers o ON o.account_id = a.id
+         GROUP BY a.id
+         ORDER BY a.name ASC`,
+      )
+      .all(now) as unknown as Array<{
+      account_id: number;
+      name: string;
+      active_offers: number;
+      clipped_offers: number;
+      last_run_status: string | null;
+      last_run_at: string | null;
+    }>;
+  }
+
+  renameAccount(oldName: string, newName: string): AccountRecord | null {
+    const existing = this.findAccountByNameInsensitive(oldName);
+    if (!existing) return null;
+    this.db.prepare("UPDATE accounts SET name = ? WHERE id = ?").run(newName, existing.id);
+    return this.getAccountByName(newName);
+  }
+
+  deleteAccount(name: string): boolean {
+    const existing = this.findAccountByNameInsensitive(name);
+    if (!existing) return false;
+    this.db.prepare("DELETE FROM accounts WHERE id = ?").run(existing.id);
+    return true;
+  }
+
+  findAccountByNameInsensitive(name: string): AccountRecord | null {
+    const row = this.db.prepare("SELECT * FROM accounts WHERE LOWER(name) = LOWER(?)").get(name) as
+      | AccountRecord
+      | undefined;
+    return row ?? null;
   }
 
   getAccountByName(name: string): AccountRecord | null {
@@ -507,6 +564,11 @@ export class ClipperDatabase {
       params.push(query.banner);
     }
 
+    if (query.account && query.account !== "all") {
+      conditions.push("LOWER(a.name) = LOWER(?)");
+      params.push(query.account);
+    }
+
     if (query.clippedFilter === "clipped") {
       conditions.push("o.clipped = 1");
     } else if (query.clippedFilter === "unclipped") {
@@ -549,10 +611,12 @@ export class ClipperDatabase {
       .prepare(
         `SELECT
            o.*,
+           a.name AS account_name,
            ps.min_price AS min_historical_price,
            ps.avg_price AS avg_historical_price,
            COALESCE(ps.snap_count, 0) AS snapshot_count
          FROM offers o
+         JOIN accounts a ON a.id = o.account_id
          LEFT JOIN (
            SELECT
              item_key,

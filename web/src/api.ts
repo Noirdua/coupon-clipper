@@ -9,6 +9,10 @@ export interface AccountSummary {
   capturedHeaderCount: number;
   hasRefreshToken?: boolean;
   tokenExpiresAt?: string | null;
+  activeOffers?: number;
+  clippedOffers?: number;
+  lastRunStatus?: string | null;
+  lastRunAt?: string | null;
 }
 
 export interface ClipRun {
@@ -84,6 +88,8 @@ export interface RankedDeal {
   snapshot_count: number;
   is_all_time_low: boolean;
   percent_below_avg: number | null;
+  account_name?: string;
+  account_id?: number;
 }
 
 export interface TrackedItem {
@@ -132,12 +138,14 @@ export const api = {
     category: string;
     search: string;
     clipped: string;
+    account?: string;
   }) => {
     const qs = new URLSearchParams();
     qs.set("sortBy", params.sortBy);
     if (params.category && params.category !== "all") qs.set("category", params.category);
     if (params.search.trim()) qs.set("search", params.search.trim());
     if (params.clipped && params.clipped !== "all") qs.set("clipped", params.clipped);
+    if (params.account && params.account !== "all") qs.set("account", params.account);
     qs.set("limit", "150");
     return fetchJson<{ deals: RankedDeal[]; count: number }>(`/api/deals?${qs.toString()}`);
   },
@@ -169,6 +177,19 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+    }),
+  renameAccount: (name: string, newName: string) =>
+    fetchJson<{ ok: true; account: string; previousName: string }>(
+      "/api/accounts/" + encodeURIComponent(name) + "/rename",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newName }),
+      },
+    ),
+  deleteAccount: (name: string) =>
+    fetchJson<{ ok: true; deleted: string }>("/api/accounts/" + encodeURIComponent(name), {
+      method: "DELETE",
     }),
   seedDemo: () =>
     fetchJson<{ seeded: boolean; offersSeeded: number; snapshotsSeeded: number }>("/api/seed-demo", {

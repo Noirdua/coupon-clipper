@@ -46,6 +46,12 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadAccount, setUploadAccount] = useState("");
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [accountFilter, setAccountFilter] = useState("all");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -69,12 +75,13 @@ export default function App() {
         category,
         search: dealSearch,
         clipped: clippedFilter,
+        account: accountFilter,
       });
       setDeals(res.deals);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [sortBy, category, dealSearch, clippedFilter]);
+  }, [sortBy, category, dealSearch, clippedFilter, accountFilter]);
 
   const loadItems = useCallback(async () => {
     try {
@@ -118,32 +125,97 @@ export default function App() {
   }, [status?.activeJob?.running, loadStatusAndRuns]);
 
 
-  const uploadSessionFile = async (file: File) => {
+  const openUploadPanel = (accountName = "") => {
+    setUploadOpen(true);
+    setUploadAccount(accountName);
     setError(null);
-    setNotice(null);
+  };
+
+  const stageSessionFile = (file: File) => {
+    setError(null);
     if (!file.name.toLowerCase().endsWith(".json") && file.type !== "application/json") {
       setError("Please choose a .json session file (for example data/sessions/default.json).");
       return;
     }
+    setPendingFile(file);
+    setUploadOpen(true);
+  };
+
+  const submitSessionUpload = async () => {
+    if (!pendingFile) {
+      setError("Choose a .json session file to upload.");
+      return;
+    }
+    setError(null);
+    setNotice(null);
     let parsed: unknown;
     try {
-      parsed = JSON.parse(await file.text());
+      parsed = JSON.parse(await pendingFile.text());
     } catch {
       setError("That file is not valid JSON. Choose the session file saved by clipper login.");
       return;
     }
+    const chosen = uploadAccount.trim();
+    const source =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed) && "session" in parsed
+        ? (parsed as { session: unknown }).session
+        : parsed;
+    const payload =
+      chosen.length > 0 && source && typeof source === "object"
+        ? { session: source, account: chosen }
+        : parsed;
     setUploading(true);
     try {
-      const res = await api.importSession(parsed);
+      const res = await api.importSession(payload);
       setNotice(
-        `Uploaded session for ${res.account} (${res.displayName}, store #${res.storeId}, ${res.cookieCount} cookies).`,
+        "Uploaded session for " + res.account + " (" + res.displayName + ", store #" + res.storeId + ", " + res.cookieCount + " cookies).",
       );
+      setPendingFile(null);
+      setUploadOpen(false);
+      setUploadAccount("");
       await loadStatusAndRuns();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleRename = async (name: string) => {
+    const next = renameValue.trim();
+    if (!next) {
+      setError("Enter a new account name.");
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.renameAccount(name, next);
+      setNotice("Renamed " + res.previousName + " to " + res.account + ".");
+      setRenaming(null);
+      setRenameValue("");
+      if (accountFilter === name) setAccountFilter(res.account);
+      await Promise.all([loadStatusAndRuns(), loadDeals()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteAccount = async (name: string) => {
+    const ok = window.confirm(
+      'Delete account "' + name + '"? This removes its saved session, offers, and clip runs. Shared price history is kept.',
+    );
+    if (!ok) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await api.deleteAccount(name);
+      setNotice('Deleted account "' + name + '".');
+      if (accountFilter === name) setAccountFilter("all");
+      await Promise.all([loadStatusAndRuns(), loadDeals()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -203,7 +275,7 @@ export default function App() {
         </nav>
 
         <div className="topbar-actions">
-          <button className="btn" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+          <button className="btn" disabled={uploading} onClick={() => openUploadPanel()}>
             {uploading ? "Uploading..." : "Upload Session"}
           </button>
           <input
@@ -213,7 +285,7 @@ export default function App() {
             hidden
             onChange={(e) => {
               const file = e.target.files?.[0];
-              if (file) void uploadSessionFile(file);
+              if (file) stageSessionFile(file);
             }}
           />
           <button
@@ -221,7 +293,7 @@ export default function App() {
             disabled={Boolean(activeJob?.running)}
             onClick={() => void handleClipNow()}
           >
-            {activeJob?.running ? "Clipping..." : "Clip Now"}
+            {activeJob?.running ? "Clipping..." : (status?.accounts.length ?? 0) >= 2 ? "Clip All" : "Clip Now"}
           </button>
           <button
             className="btn ghost"
@@ -304,15 +376,76 @@ export default function App() {
                 e.preventDefault();
                 setDragOver(false);
                 const file = e.dataTransfer.files?.[0];
-                if (file) void uploadSessionFile(file);
+                if (file) stageSessionFile(file);
               }}
             >
               <div className="card-header">
                 <h2>Connected Store Sessions</h2>
-                <button className="btn" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+                <button className="btn" disabled={uploading} onClick={() => openUploadPanel()}>
                   {uploading ? "Uploading..." : "Upload Session"}
                 </button>
               </div>
+
+            {uploadOpen && (
+              <div className="upload-panel">
+                <h3>Upload a named session</h3>
+                <p className="muted small">
+                  Enter a new account name, or pick an existing account to refresh its session. Leave the name blank to use the file&apos;s account, or &quot;default&quot;.
+                </p>
+                <div className="upload-fields">
+                  <label className="field">
+                    <span>Account name</span>
+                    <input
+                      className="input"
+                      value={uploadAccount}
+                      placeholder="e.g. audrion, mom, albertsons"
+                      onChange={(e) => setUploadAccount(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Existing account</span>
+                    <select
+                      className="select"
+                      value={(status?.accounts ?? []).some((a) => a.name === uploadAccount) ? uploadAccount : ""}
+                      onChange={(e) => setUploadAccount(e.target.value)}
+                    >
+                      <option value="">New account</option>
+                      {(status?.accounts ?? []).map((a) => (
+                        <option key={a.name} value={a.name}>{a.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Session file</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) stageSessionFile(file);
+                      }}
+                    />
+                  </label>
+                </div>
+                <p className="muted small">
+                  {pendingFile ? "Selected file: " + pendingFile.name : "No file selected yet. You can also drop a .json file on this card."}
+                </p>
+                <div className="row-actions">
+                  <button className="btn primary" disabled={uploading} onClick={() => void submitSessionUpload()}>
+                    {uploading ? "Uploading..." : "Save Session"}
+                  </button>
+                  <button
+                    className="btn ghost"
+                    onClick={() => {
+                      setUploadOpen(false);
+                      setPendingFile(null);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
               <p className="drop-hint muted small">
                 Drop <code>data/sessions/default.json</code> here, or use Upload Session, to copy a login from another computer.
               </p>
@@ -321,30 +454,64 @@ export default function App() {
                   {status.accounts.map((acc) => (
                     <div key={acc.name} className="account-row">
                       <div>
-                        <strong>{acc.name}</strong>{" "}
+                        <span className="pill pill-account">{acc.name}</span>{" "}
                         <span className="pill">{acc.banner}</span>
                         {acc.storeId && <span className="muted"> · Store #{acc.storeId}</span>}
                         <div className="muted small">
+                          {acc.activeOffers ?? 0} active · {acc.clippedOffers ?? 0} clipped
+                          {acc.lastRunStatus ? " · last run " + acc.lastRunStatus : ""}
+                          {acc.lastRunAt ? " " + fmtDate(acc.lastRunAt) : ""}
+                        </div>
+                        <div className="muted small">
                           {acc.hasSession
-                            ? `Session captured ${fmtDate(acc.capturedAt)} (${acc.sessionAgeHours ?? 0}h ago) · ${acc.capturedHeaderCount} gateway headers`
+                            ? "Session captured " + fmtDate(acc.capturedAt) + " (" + (acc.sessionAgeHours ?? 0) + "h ago) · " + acc.capturedHeaderCount + " gateway headers"
                             : "Demo / database-only account (no live login session)"}
                           {acc.hasSession && (
                             <div className="muted small">
                               {acc.hasRefreshToken ? "Auto-refresh ready" : "Re-login needed for auto-refresh"}
-                              {acc.tokenExpiresAt ? ` · access token expires ${fmtDate(acc.tokenExpiresAt)}` : ""}
+                              {acc.tokenExpiresAt ? " · access token expires " + fmtDate(acc.tokenExpiresAt) : ""}
                             </div>
                           )}
                         </div>
+                        {renaming === acc.name && (
+                          <div className="row-actions" style={{ marginTop: "0.5rem" }}>
+                            <input
+                              className="input"
+                              value={renameValue}
+                              aria-label={"New name for " + acc.name}
+                              onChange={(e) => setRenameValue(e.target.value)}
+                            />
+                            <button className="btn primary" onClick={() => void handleRename(acc.name)}>Save name</button>
+                            <button className="btn ghost" onClick={() => setRenaming(null)}>Cancel</button>
+                          </div>
+                        )}
                       </div>
-                      {acc.hasSession && (
+                      <div className="row-actions">
+                        {acc.hasSession && (
+                          <button
+                            className="btn"
+                            disabled={Boolean(activeJob?.running)}
+                            onClick={() => void handleClipNow(acc.name)}
+                          >
+                            Clip
+                          </button>
+                        )}
+                        <button className="btn" onClick={() => openUploadPanel(acc.name)}>
+                          Update Session
+                        </button>
                         <button
                           className="btn"
-                          disabled={Boolean(activeJob?.running)}
-                          onClick={() => void handleClipNow(acc.name)}
+                          onClick={() => {
+                            setRenaming(acc.name);
+                            setRenameValue(acc.name);
+                          }}
                         >
-                          Clip Account
+                          Rename
                         </button>
-                      )}
+                        <button className="btn danger" onClick={() => void handleDeleteAccount(acc.name)}>
+                          Delete
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -378,7 +545,7 @@ export default function App() {
                       {runs.map((r) => (
                         <tr key={r.id}>
                           <td>{fmtDate(r.started_at)}</td>
-                          <td>{r.account_name ?? r.account_id}</td>
+                          <td><span className="pill pill-account">{r.account_name ?? r.account_id}</span></td>
                           <td>
                             <span className={`pill status-${r.status}`}>{r.status}</span>
                           </td>
@@ -416,6 +583,17 @@ export default function App() {
                 <option value="sale_price">Lowest Price</option>
                 <option value="expiring_soon">Expiring Soon</option>
               </select>
+              <select
+                className="select"
+                aria-label="Account"
+                value={accountFilter}
+                onChange={(e) => setAccountFilter(e.target.value)}
+              >
+                <option value="all">All accounts</option>
+                {(status?.accounts ?? []).map((acc) => (
+                  <option key={acc.name} value={acc.name}>{acc.name}</option>
+                ))}
+              </select>
               <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
                 <option value="all">All Categories</option>
                 {(status?.categories ?? []).map((cat) => (
@@ -438,9 +616,12 @@ export default function App() {
             ) : (
               <div className="deals-grid">
                 {deals.map((d) => (
-                  <article key={d.offer_id} className="deal-card">
+                  <article key={(d.account_name ?? "") + ":" + d.offer_id} className="deal-card">
                     <div className="deal-top">
                       <span className="pill">{d.category}</span>
+                      {accountFilter === "all" && (status?.accounts.length ?? 0) > 1 && d.account_name && (
+                        <span className="pill pill-account">{d.account_name}</span>
+                      )}
                       <div className="badge-group">
                         {d.is_all_time_low && <span className="pill pill-low">All-Time Low</span>}
                         <span className={d.clippedBool ? "pill pill-clipped" : "pill pill-unclipped"}>

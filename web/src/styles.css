@@ -553,3 +553,37 @@ th {
 .drop-hint {
   margin: -0.25rem 0 0.85rem;
 }
+
+.pill-account {
+  background: rgba(99, 102, 241, 0.18);
+  color: inherit;
+  font-weight: 600;
+}
+.upload-panel {
+  margin: 0.75rem 0 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border, #334155);
+  border-radius: 12px;
+}
+.upload-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+}
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+.btn.danger {
+  color: #fecaca;
+  border-color: #7f1d1d;
+}
