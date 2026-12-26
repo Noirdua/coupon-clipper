@@ -18,6 +18,11 @@ export interface SessionData {
   capturedAt: string;
   lastUsedAt?: string;
   lastRefreshedAt?: string;
+  refreshToken?: string;
+  tokenEndpoint?: string;
+  clientId?: string;
+  tokenScope?: string;
+  tokenExpiresAt?: string;
 }
 
 export interface NormalizedOffer {
@@ -58,6 +63,7 @@ export interface ClipOfferResult {
 
 export class SessionExpiredError extends Error {
   readonly statusCode: number;
+  session?: SessionData;
   constructor(message: string, statusCode = 401) {
     super(message);
     this.name = "SessionExpiredError";
@@ -97,6 +103,8 @@ export interface StoreAdapter {
   listBanners(): BannerInfo[];
   login(options: LoginOptions): Promise<SessionData>;
   isSessionValid(session: SessionData): Promise<boolean>;
+  verifySession?(session: SessionData): Promise<{ valid: boolean; session: SessionData }>;
+  refreshSession?(session: SessionData): Promise<SessionData>;
   fetchOffers(session: SessionData): Promise<FetchOffersResult>;
   clipOffer(session: SessionData, offer: NormalizedOffer): Promise<ClipOfferResult>;
 }

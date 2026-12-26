@@ -102,8 +102,15 @@ program
           if (opts.verify) {
             try {
               const adapter = resolveAdapterForBanner(s.banner);
-              const valid = await adapter.isSessionValid(s);
-              health = valid ? "VALID" : "EXPIRED (re-run login)";
+              if (adapter.verifySession) {
+                const verified = await adapter.verifySession(s);
+                saveSession(file, verified.session);
+                health = verified.valid ? "VALID" : "EXPIRED (re-run login)";
+                if (verified.session.refreshToken) health += " auto-refresh=ready";
+              } else {
+                const valid = await adapter.isSessionValid(s);
+                health = valid ? "VALID" : "EXPIRED (re-run login)";
+              }
             } catch (err) {
               health = `ERROR: ${err instanceof Error ? err.message : String(err)}`;
             }

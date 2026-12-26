@@ -142,5 +142,14 @@ export function normalizeImportedSession(body: unknown): ImportedSession {
   };
   if (accessToken !== undefined) session.accessToken = accessToken;
 
+  for (const key of ["refreshToken", "tokenEndpoint", "clientId", "tokenScope", "tokenExpiresAt"] as const) {
+    const value = source[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string") {
+      throw new SessionImportError(key + " must be a string.");
+    }
+    if (value.length > 0) session[key] = value;
+  }
+
   return { account, session, displayName: bannerInfo.displayName };
 }

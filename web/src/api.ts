@@ -7,6 +7,8 @@ export interface AccountSummary {
   lastUsedAt: string | null;
   sessionAgeHours: number | null;
   capturedHeaderCount: number;
+  hasRefreshToken?: boolean;
+  tokenExpiresAt?: string | null;
 }
 
 export interface ClipRun {

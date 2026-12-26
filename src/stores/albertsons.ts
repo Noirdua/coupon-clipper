@@ -7,6 +7,17 @@ import {
   getResponseSetCookies,
   mergeSetCookies,
 } from "../auth/sessionStore.js";
+import {
+  ALBERTSONS_OKTA_SESSION_REFRESH,
+  ALBERTSONS_TOKEN_ENDPOINT,
+  ALBERTSONS_TOKEN_SCOPE,
+  ALBERTSONS_WEB_CLIENT_ID,
+  USER_SESSION_SUBSCRIPTION_KEY,
+  expiryIsoFromToken,
+  extractRefreshTokenFromCookies,
+  isAccessTokenNearExpiry,
+  updateSharedSessionCookie,
+} from "../auth/tokenRefresh.js";
 import { runPlaywrightManualLogin } from "../auth/playwrightLogin.js";
 import {
   ApiRequestError,
@@ -301,17 +312,249 @@ export class AlbertsonsAdapter implements StoreAdapter {
     return headers;
   }
 
-  async isSessionValid(session: SessionData): Promise<boolean> {
+
+  private refreshTokenOf(session: SessionData): string | undefined {
+    return session.refreshToken || extractRefreshTokenFromCookies(session.cookies);
+  }
+
+  private async ensureFreshSession(session: SessionData): Promise<SessionData> {
+    if (!isAccessTokenNearExpiry(session)) return session;
     try {
-      await this.fetchOffers(session);
-      return true;
+      return await this.refreshSession(session);
     } catch (err) {
-      if (err instanceof SessionExpiredError) return false;
+      // If the token is merely near expiry and refresh fails, still try the request.
+      // If it is already expired, surface the refresh failure.
+      const exp = session.tokenExpiresAt ? Date.parse(session.tokenExpiresAt) : Number.NaN;
+      const jwtExpired = isAccessTokenNearExpiry(session, Date.now(), 0);
+      if (jwtExpired || (Number.isFinite(exp) && exp <= Date.now())) throw err;
+      return session;
+    }
+  }
+
+  async refreshSession(session: SessionData): Promise<SessionData> {
+    const refreshToken = this.refreshTokenOf(session);
+    const errors: string[] = [];
+
+    if (refreshToken) {
+      try {
+        return await this.refreshWithOktaToken(session, refreshToken);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    try {
+      return await this.refreshWithSiteSession(session);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+
+    const prefix = refreshToken
+      ? "Automatic token refresh failed"
+      : "No refresh token was saved, and cookie-based session refresh failed";
+    throw new SessionExpiredError(
+      prefix + ": " + errors.join(" | ") + '. Run "npm run cli -- login" on a desktop browser, then upload the new session if this is the Pi.',
+    );
+  }
+
+  private async refreshWithOktaToken(session: SessionData, refreshToken: string): Promise<SessionData> {
+    const banner = this.resolveBanner(session.banner);
+    const endpoint = session.tokenEndpoint || ALBERTSONS_TOKEN_ENDPOINT;
+    const clientId = session.clientId || ALBERTSONS_WEB_CLIENT_ID;
+    const scope = session.tokenScope || ALBERTSONS_TOKEN_SCOPE;
+    const body = new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+      client_id: clientId,
+      scope,
+    });
+
+    const response = await this.fetchFn(endpoint, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": session.userAgent || DEFAULT_USER_AGENT,
+        Origin: banner.origin,
+        Referer: banner.origin + "/",
+      },
+      body: body.toString(),
+    });
+
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error("Okta token refresh returned HTTP " + response.status);
+    }
+    let json: Record<string, unknown>;
+    try {
+      json = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      throw new Error("Okta token refresh returned non-JSON");
+    }
+    const accessToken = typeof json["access_token"] === "string" ? json["access_token"] : "";
+    if (!accessToken) {
+      throw new Error("Okta token refresh response did not include access_token");
+    }
+    const nextRefresh =
+      typeof json["refresh_token"] === "string" && json["refresh_token"]
+        ? json["refresh_token"]
+        : refreshToken;
+    const expiresIn = typeof json["expires_in"] === "number" ? json["expires_in"] : undefined;
+    const now = new Date().toISOString();
+    const cookies = updateSharedSessionCookie(session.cookies, {
+      accessToken,
+      refreshToken: nextRefresh,
+    });
+    return {
+      ...session,
+      cookies,
+      accessToken,
+      refreshToken: nextRefresh,
+      tokenEndpoint: endpoint,
+      clientId,
+      tokenScope: scope,
+      tokenExpiresAt: expiryIsoFromToken(accessToken, expiresIn) ?? session.tokenExpiresAt,
+      lastRefreshedAt: now,
+      lastUsedAt: now,
+    };
+  }
+
+  private tokenFromUserInfo(body: unknown): string | undefined {
+    if (!body || typeof body !== "object") return undefined;
+    const rec = body as Record<string, unknown>;
+    for (const key of ["SWY_SHOP_TOKEN", "accessToken", "access_token"]) {
+      if (typeof rec[key] === "string" && (rec[key] as string).length > 20) {
+        return rec[key] as string;
+      }
+    }
+    return undefined;
+  }
+
+  private async refreshWithSiteSession(session: SessionData): Promise<SessionData> {
+    const banner = this.resolveBanner(session.banner);
+    let current = session;
+    const before = current.accessToken || extractAlbertsonsAccessToken(current.cookies);
+
+    const cookieHeaders = (): Record<string, string> => {
+      const headers: Record<string, string> = {
+        Accept: "application/json, text/plain, */*",
+        "User-Agent": current.userAgent || DEFAULT_USER_AGENT,
+        Origin: banner.origin,
+        Referer: banner.origin + "/loyalty/coupons-deals",
+      };
+      const cookieHeader = formatCookieHeader(current.cookies);
+      if (cookieHeader) headers["Cookie"] = cookieHeader;
+      return headers;
+    };
+
+    try {
+      const life = await this.fetchFn(ALBERTSONS_OKTA_SESSION_REFRESH, {
+        method: "POST",
+        headers: cookieHeaders(),
+      });
+      current = this.applyResponseCookies(current, life);
+    } catch {
+      // Continue to userinfo even if the Okta session refresh call fails.
+    }
+
+    const rand = Math.floor(100000 + Math.random() * 900000);
+    const userInfoUrl =
+      banner.origin +
+      "/bin/safeway/unified/userinfo?rand=" +
+      rand +
+      "&banner=" +
+      encodeURIComponent(banner.domain);
+    const info = await this.fetchFn(userInfoUrl, {
+      method: "GET",
+      headers: cookieHeaders(),
+    });
+    current = this.applyResponseCookies(current, info);
+
+    let bodyToken: string | undefined;
+    if (info.ok) {
+      const text = await info.text();
+      try {
+        bodyToken = this.tokenFromUserInfo(JSON.parse(text));
+      } catch {
+        bodyToken = undefined;
+      }
+    }
+
+    let nextToken =
+      bodyToken ||
+      extractAlbertsonsAccessToken(current.cookies) ||
+      current.accessToken;
+
+    if ((!nextToken || nextToken === before) && info.status !== 401 && info.status !== 403) {
+      const sessionInfo = await this.fetchFn(
+        banner.origin + "/abs/int/usersession/api/v1/session/info",
+        {
+          method: "GET",
+          headers: {
+            ...cookieHeaders(),
+            "ocp-apim-subscription-key": USER_SESSION_SUBSCRIPTION_KEY,
+          },
+        },
+      );
+      current = this.applyResponseCookies(current, sessionInfo);
+      if (sessionInfo.ok) {
+        try {
+          bodyToken = this.tokenFromUserInfo(JSON.parse(await sessionInfo.text())) ?? bodyToken;
+        } catch {
+          // ignore
+        }
+      }
+      nextToken =
+        bodyToken ||
+        extractAlbertsonsAccessToken(current.cookies) ||
+        current.accessToken;
+    }
+
+    if (!nextToken) {
+      throw new Error("Site session refresh did not return an access token (userinfo HTTP " + info.status + ")");
+    }
+    if ((info.status === 401 || info.status === 403) && nextToken === before) {
+      throw new Error("Site session refresh was rejected (userinfo HTTP " + info.status + ")");
+    }
+
+    const stillExpired = isAccessTokenNearExpiry({ ...current, accessToken: nextToken }, Date.now(), 0);
+    if (stillExpired) {
+      throw new Error("Site session refresh did not issue a fresh access token");
+    }
+    if (nextToken === before && isAccessTokenNearExpiry({ ...current, accessToken: before }, Date.now(), 0)) {
+      throw new Error("Site session refresh left the expired access token unchanged");
+    }
+
+    const now = new Date().toISOString();
+    const cookies = updateSharedSessionCookie(current.cookies, { accessToken: nextToken });
+    return {
+      ...current,
+      cookies,
+      accessToken: nextToken,
+      tokenExpiresAt: expiryIsoFromToken(nextToken) ?? current.tokenExpiresAt,
+      lastRefreshedAt: now,
+      lastUsedAt: now,
+    };
+  }
+
+  async isSessionValid(session: SessionData): Promise<boolean> {
+    const result = await this.verifySession(session);
+    return result.valid;
+  }
+
+  async verifySession(session: SessionData): Promise<{ valid: boolean; session: SessionData }> {
+    try {
+      const result = await this.fetchOffers(session);
+      return { valid: true, session: result.updatedSession };
+    } catch (err) {
+      if (err instanceof SessionExpiredError) {
+        return { valid: false, session: err.session ?? session };
+      }
       throw err;
     }
   }
 
-  async fetchOffers(session: SessionData): Promise<FetchOffersResult> {
+  private async fetchOffersOnce(session: SessionData): Promise<FetchOffersResult> {
     const banner = this.resolveBanner(session.banner);
     const { accessToken, storeId } = this.resolveSessionAuth(session);
     const rand = Math.floor(100000 + Math.random() * 900000);
@@ -347,7 +590,31 @@ export class AlbertsonsAdapter implements StoreAdapter {
     return { offers, updatedSession };
   }
 
-  async clipOffer(session: SessionData, offer: NormalizedOffer): Promise<ClipOfferResult> {
+  async fetchOffers(session: SessionData): Promise<FetchOffersResult> {
+    let current = await this.ensureFreshSession(session);
+    try {
+      return await this.fetchOffersOnce(current);
+    } catch (err) {
+      if (!(err instanceof SessionExpiredError)) throw err;
+      try {
+        current = await this.refreshSession(current);
+      } catch (refreshErr) {
+        if (refreshErr instanceof SessionExpiredError) {
+          refreshErr.session = current;
+          throw refreshErr;
+        }
+        throw refreshErr;
+      }
+      try {
+        return await this.fetchOffersOnce(current);
+      } catch (retryErr) {
+        if (retryErr instanceof SessionExpiredError) retryErr.session = current;
+        throw retryErr;
+      }
+    }
+  }
+
+  private async clipOfferOnce(session: SessionData, offer: NormalizedOffer): Promise<ClipOfferResult> {
     const banner = this.resolveBanner(session.banner);
     const { accessToken, storeId } = this.resolveSessionAuth(session);
     const url = `${banner.origin}/abs/pub/web/j4u/api/offers/clip?storeId=${encodeURIComponent(storeId)}`;
@@ -393,5 +660,26 @@ export class AlbertsonsAdapter implements StoreAdapter {
       clipId,
       updatedSession,
     };
+  }
+
+  async clipOffer(session: SessionData, offer: NormalizedOffer): Promise<ClipOfferResult> {
+    let current = await this.ensureFreshSession(session);
+    try {
+      return await this.clipOfferOnce(current, offer);
+    } catch (err) {
+      if (!(err instanceof SessionExpiredError)) throw err;
+      try {
+        current = await this.refreshSession(current);
+      } catch (refreshErr) {
+        if (refreshErr instanceof SessionExpiredError) refreshErr.session = current;
+        throw refreshErr;
+      }
+      try {
+        return await this.clipOfferOnce(current, offer);
+      } catch (retryErr) {
+        if (retryErr instanceof SessionExpiredError) retryErr.session = current;
+        throw retryErr;
+      }
+    }
   }
 }

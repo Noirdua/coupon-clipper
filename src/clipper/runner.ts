@@ -225,6 +225,14 @@ export async function clipAccount(
       status,
     };
   } catch (err) {
+    if (err instanceof SessionExpiredError && err.session) {
+      session = err.session;
+    }
+    try {
+      saveSession(sessionPath, session);
+    } catch {
+      // Keep the original run error if persisting the session fails.
+    }
     const isExpired = err instanceof SessionExpiredError;
     const message = err instanceof Error ? err.message : String(err);
     db.finishClipRun(runId, {

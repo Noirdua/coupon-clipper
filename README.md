@@ -113,3 +113,20 @@ npm run typecheck   # TypeScript check for server + web
 npm test            # Vitest suite (parser, adapter, SQLite, HTTP API)
 npm run build       # Compile server (dist/) and web dashboard (web/dist/)
 ```
+
+## Automatic token refresh
+
+Safeway access tokens last about 45 minutes. The site itself renews the sign-in session with
+`POST https://ciam.albertsons.com/api/v1/sessions/me/lifecycle/refresh` and then reloads user info
+(`GET /bin/safeway/unified/userinfo`). Its Okta config also publishes the token endpoint
+`https://ciam.albertsons.com/oauth2/ausp6soxrIyPrm8rS2p6/v1/token` and web client id
+`0oap6ku01XJqIRdl42p6`, with scope `openid profile email offline_access used_credentials`.
+
+A fresh `login` stores any refresh token, token endpoint, client id, and scope it can observe,
+plus the JWT expiry. Before clipping, and again after an HTTP 401, the clipper refreshes the
+access token when it is expired or within 5 minutes of expiring. If no refresh token was saved,
+it falls back to the site's cookie-based session refresh.
+
+Existing session files from before this change do not contain a refresh token. Run
+`npm run cli -- login --banner safeway` once on Windows, then upload the new
+`data/sessions/default.json` to the Pi.

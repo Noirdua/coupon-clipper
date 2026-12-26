@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getSessionPath, type AppConfig } from "../config.js";
 import { listSessionFiles, loadSession, saveSession } from "../auth/sessionStore.js";
+import { extractRefreshTokenFromCookies } from "../auth/tokenRefresh.js";
 import { normalizeImportedSession, SessionImportError } from "../auth/sessionImport.js";
 import { clipAccount, type ClipProgressEvent, type ClipAccountResult } from "../clipper/runner.js";
 import type { ClipperDatabase, DealSortBy } from "../db/database.js";
@@ -129,6 +130,8 @@ export function createWebServer(options: WebServerOptions): http.Server {
         lastUsedAt: sess?.lastUsedAt ?? dbAcc?.last_clip_at ?? null,
         sessionAgeHours: ageHours,
         capturedHeaderCount: sess ? Object.keys(sess.capturedHeaders ?? {}).length : 0,
+        hasRefreshToken: Boolean(sess?.refreshToken || (sess ? extractRefreshTokenFromCookies(sess.cookies) : undefined)),
+        tokenExpiresAt: sess?.tokenExpiresAt ?? null,
       };
     });
   };

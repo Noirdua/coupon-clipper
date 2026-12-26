@@ -1,7 +1,13 @@
 import {
+  decodeJsonCookie,
   extractAlbertsonsAccessToken,
   extractAlbertsonsStoreId,
 } from "./sessionStore.js";
+import {
+  expiryIsoFromToken,
+  extractRefreshTokenFromCookies,
+  parseOktaTokenStorage,
+} from "./tokenRefresh.js";
 import type { BannerInfo, SessionData } from "../stores/types.js";
 
 const CAPTURED_HEADER_NAMES = new Set([
@@ -92,6 +98,11 @@ export interface CapturedRequestState {
   observedStoreId?: string;
   observedBearer?: string;
   observedUserAgent?: string;
+  refreshToken?: string;
+  tokenEndpoint?: string;
+  clientId?: string;
+  tokenScope?: string;
+  tokenExpiresAt?: string;
 }
 
 export function errorMessage(err: unknown): string {
@@ -438,6 +449,69 @@ export async function runPlaywrightManualLogin(
     };
 
     context.on("request", onRequest);
+    const noteTokenEndpoint = (url: string) => {
+      try {
+        const parsed = new URL(url);
+        if (parsed.pathname.includes("/oauth2/") && parsed.pathname.includes("/v1/token")) {
+          captured.tokenEndpoint = parsed.origin + parsed.pathname;
+        }
+        const clientId = parsed.searchParams.get("client_id");
+        if (clientId) captured.clientId = clientId;
+        const scope = parsed.searchParams.get("scope");
+        if (scope) captured.tokenScope = scope;
+      } catch {
+        // ignore
+      }
+    };
+
+    const onTokenRequest = (req: { url(): string; postData(): string | null }) => {
+      try {
+        const url = req.url();
+        noteTokenEndpoint(url);
+        if (!url.includes("/token") && !url.includes("/authorize")) return;
+        const post = req.postData();
+        if (!post) return;
+        const params = new URLSearchParams(post);
+        const clientId = params.get("client_id");
+        if (clientId) captured.clientId = clientId;
+        const scope = params.get("scope");
+        if (scope) captured.tokenScope = scope;
+        const refresh = params.get("refresh_token");
+        if (refresh) captured.refreshToken = refresh;
+      } catch {
+        // ignore
+      }
+    };
+
+    const onTokenResponse = (res: { url(): string; text(): Promise<string> }) => {
+      void (async () => {
+        try {
+          const url = res.url();
+          noteTokenEndpoint(url);
+          if (!url.includes("/v1/token") && !url.includes("/token")) return;
+          const text = await res.text();
+          const json = JSON.parse(text) as Record<string, unknown>;
+          if (typeof json["refresh_token"] === "string" && json["refresh_token"]) {
+            captured.refreshToken = json["refresh_token"];
+          }
+          if (typeof json["access_token"] === "string" && json["access_token"]) {
+            captured.observedBearer = captured.observedBearer ?? json["access_token"];
+            const exp = expiryIsoFromToken(
+              json["access_token"],
+              typeof json["expires_in"] === "number" ? json["expires_in"] : undefined,
+            );
+            if (exp) captured.tokenExpiresAt = exp;
+          }
+          if (typeof json["scope"] === "string" && json["scope"]) captured.tokenScope = json["scope"];
+        } catch {
+          // Token responses may be unreadable or not JSON.
+        }
+      })();
+    };
+
+    context.on("request", onTokenRequest);
+    context.on("response", onTokenResponse);
+
 
     try {
       await page.goto(dealsUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
@@ -459,8 +533,50 @@ export async function runPlaywrightManualLogin(
       log,
     });
 
+
+    const cookieRefresh = extractRefreshTokenFromCookies(watched.cookies);
+    if (cookieRefresh) captured.refreshToken = captured.refreshToken ?? cookieRefresh;
+    const shared = decodeJsonCookie(watched.cookies["SWY_SHARED_SESSION"]);
+    if (shared && typeof shared["expiresAt"] === "string" && !captured.tokenExpiresAt) {
+      captured.tokenExpiresAt = shared["expiresAt"];
+    }
+
+    for (const openPage of (() => {
+      try {
+        return context.pages().filter((pg) => !pg.isClosed());
+      } catch {
+        return [page];
+      }
+    })()) {
+      try {
+        const raw = await openPage.evaluate(() => {
+          try {
+            return localStorage.getItem("okta-token-storage");
+          } catch {
+            return null;
+          }
+        });
+        const parsed = parseOktaTokenStorage(raw);
+        if (parsed.refreshToken) captured.refreshToken = captured.refreshToken ?? parsed.refreshToken;
+        if (parsed.clientId) captured.clientId = captured.clientId ?? parsed.clientId;
+        if (parsed.tokenEndpoint) captured.tokenEndpoint = captured.tokenEndpoint ?? parsed.tokenEndpoint;
+        if (parsed.tokenScope) captured.tokenScope = captured.tokenScope ?? parsed.tokenScope;
+        if (parsed.expiresAtMs && !captured.tokenExpiresAt) {
+          captured.tokenExpiresAt = new Date(parsed.expiresAtMs).toISOString();
+        }
+      } catch (err) {
+        if (!isTransientNavigationError(err) && !isClosedTargetError(err)) {
+          // Ignore storage read failures; cookies are the primary session source.
+        }
+      }
+    }
+
+    if (!captured.tokenExpiresAt) {
+      captured.tokenExpiresAt = expiryIsoFromToken(watched.accessToken);
+    }
+
     const now = new Date().toISOString();
-    return {
+    const session: SessionData = {
       account: params.account,
       adapter: params.adapter,
       banner: params.banner.id,
@@ -472,6 +588,12 @@ export async function runPlaywrightManualLogin(
       capturedAt: now,
       lastRefreshedAt: now,
     };
+    if (captured.refreshToken) session.refreshToken = captured.refreshToken;
+    if (captured.tokenEndpoint) session.tokenEndpoint = captured.tokenEndpoint;
+    if (captured.clientId) session.clientId = captured.clientId;
+    if (captured.tokenScope) session.tokenScope = captured.tokenScope;
+    if (captured.tokenExpiresAt) session.tokenExpiresAt = captured.tokenExpiresAt;
+    return session;
   } finally {
     try {
       await browser.close();

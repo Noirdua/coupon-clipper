@@ -328,6 +328,12 @@ export default function App() {
                           {acc.hasSession
                             ? `Session captured ${fmtDate(acc.capturedAt)} (${acc.sessionAgeHours ?? 0}h ago) · ${acc.capturedHeaderCount} gateway headers`
                             : "Demo / database-only account (no live login session)"}
+                          {acc.hasSession && (
+                            <div className="muted small">
+                              {acc.hasRefreshToken ? "Auto-refresh ready" : "Re-login needed for auto-refresh"}
+                              {acc.tokenExpiresAt ? ` · access token expires ${fmtDate(acc.tokenExpiresAt)}` : ""}
+                            </div>
+                          )}
                         </div>
                       </div>
                       {acc.hasSession && (
@@ -365,6 +371,7 @@ export default function App() {
                         <th>Newly Clipped</th>
                         <th>Already Clipped</th>
                         <th>Failed</th>
+                        <th>Error</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -379,6 +386,7 @@ export default function App() {
                           <td className="accent-good">+{r.newly_clipped}</td>
                           <td>{r.already_clipped}</td>
                           <td>{r.failed}</td>
+                          <td className="muted small">{r.error_message ?? "—"}</td>
                         </tr>
                       ))}
                     </tbody>
