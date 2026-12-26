@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   type ClipRun,
@@ -44,6 +44,9 @@ export default function App() {
   const [itemSearch, setItemSearch] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -114,6 +117,36 @@ export default function App() {
     return () => clearInterval(id);
   }, [status?.activeJob?.running, loadStatusAndRuns]);
 
+
+  const uploadSessionFile = async (file: File) => {
+    setError(null);
+    setNotice(null);
+    if (!file.name.toLowerCase().endsWith(".json") && file.type !== "application/json") {
+      setError("Please choose a .json session file (for example data/sessions/default.json).");
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      setError("That file is not valid JSON. Choose the session file saved by clipper login.");
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await api.importSession(parsed);
+      setNotice(
+        `Uploaded session for ${res.account} (${res.displayName}, store #${res.storeId}, ${res.cookieCount} cookies).`,
+      );
+      await loadStatusAndRuns();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
   const handleClipNow = async (account?: string) => {
     setError(null);
     setNotice(null);
@@ -170,6 +203,19 @@ export default function App() {
         </nav>
 
         <div className="topbar-actions">
+          <button className="btn" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+            {uploading ? "Uploading..." : "Upload Session"}
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void uploadSessionFile(file);
+            }}
+          />
           <button
             className="btn primary"
             disabled={Boolean(activeJob?.running)}
@@ -247,10 +293,29 @@ export default function App() {
               </div>
             )}
 
-            <div className="card">
+            <div
+              className={dragOver ? "card session-card drag-over" : "card session-card"}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file) void uploadSessionFile(file);
+              }}
+            >
               <div className="card-header">
                 <h2>Connected Store Sessions</h2>
+                <button className="btn" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+                  {uploading ? "Uploading..." : "Upload Session"}
+                </button>
               </div>
+              <p className="drop-hint muted small">
+                Drop <code>data/sessions/default.json</code> here, or use Upload Session, to copy a login from another computer.
+              </p>
               {status && status.accounts.length > 0 ? (
                 <div className="account-list">
                   {status.accounts.map((acc) => (

@@ -154,6 +154,20 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(account ? { account } : {}),
     }),
+  importSession: (payload: unknown) =>
+    fetchJson<{
+      ok: true;
+      account: string;
+      banner: string;
+      displayName: string;
+      storeId: string;
+      cookieCount: number;
+      capturedAt: string;
+    }>("/api/sessions/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
   seedDemo: () =>
     fetchJson<{ seeded: boolean; offersSeeded: number; snapshotsSeeded: number }>("/api/seed-demo", {
       method: "POST",

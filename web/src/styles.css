@@ -544,3 +544,12 @@ th {
 .small {
   font-size: 0.82rem;
 }
+
+.session-card.drag-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
+}
+
+.drop-hint {
+  margin: -0.25rem 0 0.85rem;
+}

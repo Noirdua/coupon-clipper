@@ -3,7 +3,8 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getSessionPath, type AppConfig } from "../config.js";
-import { listSessionFiles, loadSession } from "../auth/sessionStore.js";
+import { listSessionFiles, loadSession, saveSession } from "../auth/sessionStore.js";
+import { normalizeImportedSession, SessionImportError } from "../auth/sessionImport.js";
 import { clipAccount, type ClipProgressEvent, type ClipAccountResult } from "../clipper/runner.js";
 import type { ClipperDatabase, DealSortBy } from "../db/database.js";
 import { seedDemoDatabase } from "../deals/demoData.js";
@@ -56,21 +57,34 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(payload);
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+const DEFAULT_BODY_LIMIT = 1024 * 64;
+const SESSION_IMPORT_BODY_LIMIT = 512 * 1024;
+
+class BodyTooLargeError extends Error {
+  constructor() {
+    super("Request body too large");
+    this.name = "BodyTooLargeError";
+  }
+}
+
+async function readJsonBody(
+  req: http.IncomingMessage,
+  maxBytes = DEFAULT_BODY_LIMIT,
+): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > 1024 * 64) {
-      throw new Error("Request body too large");
+    if (total > maxBytes) {
+      throw new BodyTooLargeError();
     }
     chunks.push(buf);
   }
   if (chunks.length === 0) return {};
   const text = Buffer.concat(chunks).toString("utf8").trim();
   if (!text) return {};
-  return JSON.parse(text) as Record<string, unknown>;
+  return JSON.parse(text) as unknown;
 }
 
 export function createWebServer(options: WebServerOptions): http.Server {
@@ -135,7 +149,7 @@ export function createWebServer(options: WebServerOptions): http.Server {
         return;
       }
 
-      if (pathname === "/api/status" && method === "GET") {
+      if ((pathname === "/api/status" || pathname === "/api/overview") && method === "GET") {
         sendJson(res, 200, {
           stats: db.getOverviewStats(),
           accounts: getAccountSummaries(),
@@ -219,7 +233,7 @@ export function createWebServer(options: WebServerOptions): http.Server {
           sendJson(res, 409, { error: "A clip job is already running", activeJob });
           return;
         }
-        const body = await readJsonBody(req);
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
         const accountsWithSession = getAccountSummaries().filter((a) => a.hasSession);
         const requestedAccount =
           typeof body["account"] === "string" && body["account"].trim()
@@ -278,6 +292,50 @@ export function createWebServer(options: WebServerOptions): http.Server {
         })();
 
         sendJson(res, 202, { started: true, activeJob });
+        return;
+      }
+
+
+      if (pathname === "/api/sessions/import" && method === "POST") {
+        let body: unknown;
+        try {
+          body = await readJsonBody(req, SESSION_IMPORT_BODY_LIMIT);
+        } catch (err) {
+          if (err instanceof BodyTooLargeError) {
+            sendJson(res, 413, { error: "Session file is too large (limit 512 KB)." });
+            return;
+          }
+          sendJson(res, 400, { error: "Invalid JSON. Upload a session JSON file exported by clipper login." });
+          return;
+        }
+
+        try {
+          const imported = normalizeImportedSession(body);
+          const sessionPath = getSessionPath(config, imported.account);
+          saveSession(sessionPath, imported.session);
+          db.upsertAccount({
+            name: imported.account,
+            adapter: imported.session.adapter,
+            banner: imported.session.banner,
+            storeId: imported.session.storeId,
+            lastLoginAt: imported.session.capturedAt,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            account: imported.account,
+            banner: imported.session.banner,
+            displayName: imported.displayName,
+            storeId: imported.session.storeId,
+            cookieCount: Object.keys(imported.session.cookies).length,
+            capturedAt: imported.session.capturedAt,
+          });
+        } catch (err) {
+          if (err instanceof SessionImportError) {
+            sendJson(res, err.statusCode, { error: err.message });
+            return;
+          }
+          throw err;
+        }
         return;
       }
 

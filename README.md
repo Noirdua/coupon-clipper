@@ -59,6 +59,23 @@ npm run cli -- web --port 3456 --daemon --interval 6h
 > **Want to preview the dashboard before logging in?**
 > Run `npm run cli -- seed-demo` (or click **Load Sample Safeway Deals** in the web UI) to populate realistic sample Safeway deals and multi-week price history.
 
+
+## Headless Raspberry Pi / Remote Server
+
+Sign in once on Windows, then upload the saved session to a headless Pi from the dashboard.
+
+1. On Windows, run `npm run cli -- login --banner safeway`. This writes `data/sessions/default.json`.
+2. On the Pi, start the dashboard on your LAN (the default bind is `127.0.0.1`, which is only reachable on the Pi itself):
+
+```bash
+npm run cli -- web --host 0.0.0.0 --port 3456
+```
+
+3. From the Windows browser, open `http://<pi-lan-ip>:3456`, go to **Overview & Clipper**, and click **Upload Session** (or drop the file onto **Connected Store Sessions**). Choose `data/sessions/default.json`.
+4. The uploaded session is saved under the Pi's `data/sessions/` directory with owner-only permissions on POSIX, and the account appears in the session list immediately.
+
+The dashboard has no login of its own, so only expose `--host 0.0.0.0` on a trusted home network.
+
 ## Scheduling on Windows & Raspberry Pi
 
 - **Built-in daemon:** `npm run cli -- daemon --interval 6h`
@@ -77,7 +94,7 @@ npm run cli -- web --port 3456 --daemon --interval 6h
 | `clipper status [--verify]` | Show saved sessions, age, DB totals (and optionally verify live API auth) |
 | `clipper clip [--dry-run] [--account <name>] [--limit <n>]` | Fetch offers, snapshot prices, and auto-clip unclipped coupons |
 | `clipper daemon [--interval 6h]` | Run scheduled auto-clipping in a background loop |
-| `clipper web [--port 3456] [--daemon]` | Start the local HTTP API + React dashboard |
+| `clipper web [--port 3456] [--host 127.0.0.1] [--daemon]` | Start the local HTTP API + React dashboard. Use `--host 0.0.0.0` to reach it from another computer on your LAN |
 | `clipper deals [--sort discount_percent] [--category ...]` | Print top ranked deals in the terminal |
 | `clipper seed-demo` | Populate sample Safeway deals and multi-week price history |
 
